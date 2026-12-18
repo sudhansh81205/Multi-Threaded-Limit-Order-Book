@@ -21,6 +21,12 @@ else()
     target_compile_options(lob_core PUBLIC -Wall -Wextra -Wpedantic)
 endif()
 
+if(MINGW)
+    # Link libstdc++, libgcc, and winpthread statically so built .exe files run
+    # standalone without picking up incompatible DLLs from other MinGW installs on PATH.
+    add_link_options(-static -static-libgcc -static-libstdc++)
+endif()
+
 add_executable(order_book_engine main.cpp)
 target_link_libraries(order_book_engine PRIVATE lob_core)
 

@@ -31,7 +31,7 @@ if (-not $Gxx) {
 
 Write-Host "Using compiler: $Gxx ($(& $Gxx -dumpversion))"
 
-$CommonFlags = @("-std=c++17", "-O2", "-Wall", "-Wextra", "-pthread", "-I$Root")
+$CommonFlags = @("-std=c++17", "-O2", "-Wall", "-Wextra", "-pthread", "-static", "-static-libgcc", "-static-libstdc++", "-I$Root")
 $CoreSources = @("$Root\Logger.cpp", "$Root\OrderBook.cpp", "$Root\MatchingEngine.cpp")
 
 Write-Host "Building order_book_engine.exe..."
