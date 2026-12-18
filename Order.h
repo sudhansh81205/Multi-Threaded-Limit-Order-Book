@@ -1,9 +1,9 @@
 #ifndef ORDER_H
 #define ORDER_H
 
+#include <atomic>
 #include <chrono>
-
-using namespace std;
+#include <cstdint>
 
 enum class Side
 {
@@ -14,23 +14,29 @@ enum class Side
 class Order
 {
 public:
-    int id;
-    Side side;          // Better name than isBuy
-    int price;
-    int quantity;
-    long long timestamp;
+    int id = 0;
+    Side side = Side::BUY;
+    int price = 0;
+    int quantity = 0;
+    long long timestamp = 0;
+    uint64_t sequence = 0;
+
+    Order() = default;
 
     Order(int id, Side s, int p, int q)
+        : id(id),
+          side(s),
+          price(p),
+          quantity(q),
+          timestamp(std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch())
+                        .count()),
+          sequence(nextSequence.fetch_add(1, std::memory_order_relaxed))
     {
-        this->id = id;
-        side = s;
-        price = p;
-        quantity = q;
-
-        timestamp = chrono::duration_cast<chrono::microseconds>(
-                        chrono::steady_clock::now().time_since_epoch())
-                        .count();
     }
+
+private:
+    inline static std::atomic<uint64_t> nextSequence{1};
 };
 
 #endif

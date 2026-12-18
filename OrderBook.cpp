@@ -1,91 +1,155 @@
-#include <iostream>
 #include "OrderBook.h"
 
-using namespace std ;
-void OrderBook::printOrderBook(){
-    cout << "\n===== ORDER BOOK =====\n";
+#include <iostream>
 
-    cout << "\nSELL ORDERS\n";
+void OrderBook::printOrderBook() const
+{
+    std::cout << "\n===== ORDER BOOK =====\n";
 
-    for (auto &level : sellBook)
+    std::cout << "\nSELL ORDERS (asks, best lowest first)\n";
+    if (sellBook.empty())
     {
-        cout << "Price: " << level.first << " -> ";
-
-        for (auto &order : level.second)
-        {  cout << "[ID:" << order.id
-                << " Qty:" << order.quantity << "] ";
-        }
-
-        cout << endl;
+        std::cout << "  (empty)\n";
     }
-
-    cout << "\nBUY ORDERS\n";
-
-    for (auto &level : buyBook)
+    else
     {
-        cout << "Price: " << level.first << " -> ";
-
-        for (auto &order : level.second)
+        for (const auto& level : sellBook)
         {
-            cout << "[ID:" << order.id
-                 << " Qty:" << order.quantity << "] ";
+            std::cout << "  Price: " << level.first << " -> ";
+            for (const auto& order : level.second)
+            {
+                std::cout << "[ID:" << order.id << " Qty:" << order.quantity << "] ";
+            }
+            std::cout << '\n';
         }
-
-        cout << endl;
     }
 
-    cout << "=========\n";
+    std::cout << "\nBUY ORDERS (bids, best highest first)\n";
+    if (buyBook.empty())
+    {
+        std::cout << "  (empty)\n";
+    }
+    else
+    {
+        for (const auto& level : buyBook)
+        {
+            std::cout << "  Price: " << level.first << " -> ";
+            for (const auto& order : level.second)
+            {
+                std::cout << "[ID:" << order.id << " Qty:" << order.quantity << "] ";
+            }
+            std::cout << '\n';
+        }
+    }
+
+    std::cout << "======================\n";
 }
 
-void OrderBook::addOrder(const Order& order)
+bool OrderBook::addOrder(const Order& order)
 {
-    if(order.side == Side::BUY)
+    if (order.price <= 0 || order.quantity <= 0)
+        return false;
+
+    if (orderIndex.find(order.id) != orderIndex.end())
+        return false;
+
+    if (order.side == Side::BUY)
         buyBook[order.price].push_back(order);
     else
         sellBook[order.price].push_back(order);
 
     orderIndex[order.id] = {order.side, order.price};
+    return true;
 }
 
-bool OrderBook::cancelOrder(int orderId){
-    // Check if order exists
+bool OrderBook::cancelOrder(int orderId)
+{
     auto it = orderIndex.find(orderId);
-    if(it == orderIndex.end())
+    if (it == orderIndex.end())
         return false;
 
     OrderLocation location = it->second;
 
-    if(location.side == Side::BUY){
-        auto &orders = buyBook[location.price];
+    if (location.side == Side::BUY)
+    {
+        auto levelIt = buyBook.find(location.price);
+        if (levelIt == buyBook.end())
+        {
+            orderIndex.erase(it);
+            return false;
+        }
 
-        for(auto itr = orders.begin(); itr != orders.end(); itr++) {
-            if(itr->id == orderId){
+        auto& orders = levelIt->second;
+        for (auto itr = orders.begin(); itr != orders.end(); ++itr)
+        {
+            if (itr->id == orderId)
+            {
                 orders.erase(itr);
-                if(orders.empty())
-                    buyBook.erase(location.price);
-
-                orderIndex.erase(orderId);
-
+                if (orders.empty())
+                    buyBook.erase(levelIt);
+                orderIndex.erase(it);
                 return true;
             }
         }
     }
-    else {
-        auto &orders = sellBook[location.price];
+    else
+    {
+        auto levelIt = sellBook.find(location.price);
+        if (levelIt == sellBook.end())
+        {
+            orderIndex.erase(it);
+            return false;
+        }
 
-        for(auto itr = orders.begin(); itr != orders.end(); itr++){
-            if(itr->id == orderId){
+        auto& orders = levelIt->second;
+        for (auto itr = orders.begin(); itr != orders.end(); ++itr)
+        {
+            if (itr->id == orderId)
+            {
                 orders.erase(itr);
-
-                if(orders.empty())
-                    sellBook.erase(location.price);
-
-                orderIndex.erase(orderId);
-
+                if (orders.empty())
+                    sellBook.erase(levelIt);
+                orderIndex.erase(it);
                 return true;
             }
         }
     }
 
+    orderIndex.erase(it);
     return false;
+}
+
+bool OrderBook::hasOrder(int orderId) const
+{
+    return orderIndex.find(orderId) != orderIndex.end();
+}
+
+std::size_t OrderBook::activeOrderCount() const
+{
+    return orderIndex.size();
+}
+
+long long OrderBook::totalRemainingQuantity() const
+{
+    long long total = 0;
+    for (const auto& level : buyBook)
+    {
+        for (const auto& order : level.second)
+            total += order.quantity;
+    }
+    for (const auto& level : sellBook)
+    {
+        for (const auto& order : level.second)
+            total += order.quantity;
+    }
+    return total;
+}
+
+bool OrderBook::getOrderLocation(int orderId, OrderLocation& loc) const
+{
+    auto it = orderIndex.find(orderId);
+    if (it == orderIndex.end())
+        return false;
+    loc = it->second;
+    return true;
 }

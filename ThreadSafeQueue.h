@@ -1,47 +1,80 @@
 #ifndef THREADSAFEQUEUE_H
 #define THREADSAFEQUEUE_H
 
-#include <queue>
-#include <mutex>
 #include <condition_variable>
+#include <cstddef>
+#include <mutex>
+#include <queue>
+#include <utility>
 
-using namespace std;
-
-template<typename T>
+template <typename T>
 class ThreadSafeQueue
 {
 private:
-    queue<T> q;
-    mutex mtx;
-    condition_variable cv;
+    std::queue<T> q;
+    mutable std::mutex mtx;
+    std::condition_variable cv;
+    bool closed = false;
 
 public:
-    void push(const T& item)
+    bool push(const T& item)
     {
-        lock_guard<mutex> lock(mtx);
-        q.push(item);
-        cv.notify_one();
-    }
-
-    T pop()
-    {
-        unique_lock<mutex> lock(mtx);
-
-        cv.wait(lock, [this]
         {
-            return !q.empty();
-        });
-
-        T item = q.front();
-        q.pop();
-
-        return item;
+            std::lock_guard<std::mutex> lock(mtx);
+            if (closed)
+                return false;
+            q.push(item);
+        }
+        cv.notify_one();
+        return true;
     }
 
-    bool empty()
+    bool push(T&& item)
     {
-        lock_guard<mutex> lock(mtx);
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            if (closed)
+                return false;
+            q.push(std::move(item));
+        }
+        cv.notify_one();
+        return true;
+    }
+
+    // Blocks until an item is available or the queue is shut down and drained.
+    // Returns false only when the queue is closed and empty.
+    bool pop(T& item)
+    {
+        std::unique_lock<std::mutex> lock(mtx);
+        cv.wait(lock, [this] { return !q.empty() || closed; });
+
+        if (q.empty())
+            return false;
+
+        item = std::move(q.front());
+        q.pop();
+        return true;
+    }
+
+    void shutdown()
+    {
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            closed = true;
+        }
+        cv.notify_all();
+    }
+
+    bool empty() const
+    {
+        std::lock_guard<std::mutex> lock(mtx);
         return q.empty();
+    }
+
+    std::size_t size() const
+    {
+        std::lock_guard<std::mutex> lock(mtx);
+        return q.size();
     }
 };
 

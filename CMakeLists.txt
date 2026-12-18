@@ -1,0 +1,39 @@
+cmake_minimum_required(VERSION 3.16)
+project(MultiThreadedLimitOrderBook LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+find_package(Threads REQUIRED)
+
+add_library(lob_core STATIC
+    Logger.cpp
+    OrderBook.cpp
+    MatchingEngine.cpp
+)
+target_include_directories(lob_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(lob_core PUBLIC Threads::Threads)
+
+if(MSVC)
+    target_compile_options(lob_core PUBLIC /W4)
+else()
+    target_compile_options(lob_core PUBLIC -Wall -Wextra -Wpedantic)
+endif()
+
+add_executable(order_book_engine main.cpp)
+target_link_libraries(order_book_engine PRIVATE lob_core)
+
+add_executable(order_book_server
+    Server.cpp
+    server_main.cpp
+)
+target_link_libraries(order_book_server PRIVATE lob_core)
+if(WIN32)
+    target_link_libraries(order_book_server PRIVATE ws2_32)
+endif()
+
+enable_testing()
+add_executable(order_book_tests tests/test_engine.cpp)
+target_link_libraries(order_book_tests PRIVATE lob_core)
+add_test(NAME LimitOrderBookTests COMMAND order_book_tests)

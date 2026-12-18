@@ -2,19 +2,28 @@
 #define LOGGER_H
 
 #include <fstream>
+#include <mutex>
 #include <string>
 
-using namespace std;
-
-class Logger{
+class Logger
+{
 private:
-  ofstream file;
+    std::string filePath;
+    std::ofstream file;
+    mutable std::mutex fileMutex;
 
 public:
-
-    Logger();
+    explicit Logger(const std::string& filename = "trades.log");
     ~Logger();
-    void log(const string message);
+
+    Logger(const Logger&) = delete;
+    Logger& operator=(const Logger&) = delete;
+    Logger(Logger&&) = delete;
+    Logger& operator=(Logger&&) = delete;
+
+    void log(const std::string& message);
+    bool isOpen() const;
+    const std::string& getFilePath() const;
 };
 
 #endif

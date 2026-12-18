@@ -5,9 +5,8 @@
 
 struct OrderLocation
 {
-    Side side;
-
-    int price;
+    Side side = Side::BUY;
+    int price = 0;
 };
 
 #endif

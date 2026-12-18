@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Limit Order Book &amp; Matching Engine</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <span class="bar ask"></span>
+          <span class="bar ask short"></span>
+          <span class="bar bid short"></span>
+          <span class="bar bid"></span>
+        </div>
+        <div>
+          <h1 class="brand-title">Limit Order Book</h1>
+          <div class="brand-subtitle">C++17 Multi-Threaded Matching Engine · Price-Time Priority</div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div id="connBadge" class="status-pill connected">
+          <span class="status-dot"></span>
+          <span id="connText">Connecting…</span>
+        </div>
+        <button id="togglePollBtn" class="btn btn-ghost" title="Pause or resume live polling">Live</button>
+        <button id="logBtn" class="btn btn-ghost">Trade Log</button>
+        <button id="demoBtn" class="btn btn-ghost">Load Demo</button>
+        <button id="resetBtn" class="btn btn-danger-ghost">Reset Book</button>
+      </div>
+    </header>
+
+    <!-- KPI Metrics Strip -->
+    <section class="metrics-grid" aria-label="Market metrics">
+      <div class="metric-card">
+        <span class="metric-label">Best Bid</span>
+        <span id="mBestBid" class="metric-value bid-text">—</span>
+      </div>
+      <div class="metric-card">
+        <span class="metric-label">Best Ask</span>
+        <span id="mBestAsk" class="metric-value ask-text">—</span>
+      </div>
+      <div class="metric-card">
+        <span class="metric-label">Spread</span>
+        <span id="mSpread" class="metric-value accent-text">—</span>
+      </div>
+      <div class="metric-card">
+        <span class="metric-label">Mid Price</span>
+        <span id="mMidPrice" class="metric-value">—</span>
+      </div>
+      <div class="metric-card">
+        <span class="metric-label">Last Trade</span>
+        <span id="mLastTrade" class="metric-value">—</span>
+      </div>
+      <div class="metric-card">
+        <span class="metric-label">Active Orders</span>
+        <span id="mActiveOrders" class="metric-value">0</span>
+      </div>
+      <div class="metric-card">
+        <span class="metric-label">Total Trades</span>
+        <span id="mTotalTrades" class="metric-value">0</span>
+      </div>
+      <div class="metric-card">
+        <span class="metric-label">Traded Volume</span>
+        <span id="mTotalVolume" class="metric-value">0</span>
+      </div>
+    </section>
+
+    <!-- Main 3-Column Workspace -->
+    <main class="workspace">
+      <!-- Left Column: Order Entry & Multi-Producer Burst -->
+      <div class="col col-left">
+        <section class="panel">
+          <div class="panel-header">
+            <h2>Place Limit Order</h2>
+            <span class="panel-tag">FIFO Queue</span>
+          </div>
+
+          <form id="orderForm" class="order-form" autocomplete="off">
+            <div class="side-toggle" role="radiogroup" aria-label="Order side">
+              <button type="button" id="sideBuyBtn" class="side-btn active-buy" data-side="BUY">BUY</button>
+              <button type="button" id="sideSellBtn" class="side-btn" data-side="SELL">SELL</button>
+            </div>
+
+            <div class="field">
+              <div class="field-label-row">
+                <label for="orderIdInput">Order ID</label>
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="autoIdToggle" checked>
+                  <span>Auto</span>
+                </label>
+              </div>
+              <input id="orderIdInput" type="number" min="1" step="1" placeholder="Auto" disabled>
+            </div>
+
+            <div class="field-row">
+              <div class="field">
+                <label for="priceInput">Price</label>
+                <input id="priceInput" type="number" min="1" step="1" value="104" required>
+              </div>
+              <div class="field">
+                <label for="qtyInput">Quantity</label>
+                <input id="qtyInput" type="number" min="1" step="1" value="25" required>
+              </div>
+            </div>
+
+            <div class="quick-qty">
+              <button type="button" class="chip" data-qty="10">10</button>
+              <button type="button" class="chip" data-qty="25">25</button>
+              <button type="button" class="chip" data-qty="50">50</button>
+              <button type="button" class="chip" data-qty="100">100</button>
+              <button type="button" class="chip" data-qty="250">250</button>
+            </div>
+
+            <div class="order-preview">
+              <span>Notional Value</span>
+              <strong id="notionalPreview" class="mono">2,600</strong>
+            </div>
+
+            <button id="submitOrderBtn" type="submit" class="btn btn-buy btn-full">
+              Submit BUY Order
+            </button>
+          </form>
+        </section>
+
+        <section class="panel">
+          <div class="panel-header">
+            <h2>Multi-Producer Burst</h2>
+            <span class="panel-tag">std::thread</span>
+          </div>
+          <form id="simForm" class="sim-form">
+            <div class="field-row">
+              <div class="field">
+                <label for="simProducers">Producers</label>
+                <input id="simProducers" type="number" min="1" max="16" value="4">
+              </div>
+              <div class="field">
+                <label for="simOrders">Orders / Thread</label>
+                <input id="simOrders" type="number" min="1" max="500" value="25">
+              </div>
+            </div>
+            <div class="field">
+              <label for="simBasePrice">Base Price</label>
+              <input id="simBasePrice" type="number" min="10" max="100000" value="104">
+            </div>
+            <button id="runSimBtn" type="submit" class="btn btn-accent btn-full">
+              Launch Concurrent Burst
+            </button>
+            <div id="simStats" class="sim-stats muted">
+              Submits crossing &amp; resting orders across parallel producer threads.
+            </div>
+          </form>
+        </section>
+      </div>
+
+      <!-- Center Column: Depth Chart & L2 Order Book Ladder -->
+      <div class="col col-center">
+        <section class="panel depth-panel">
+          <div class="panel-header">
+            <h2>Cumulative Market Depth</h2>
+            <div class="legend">
+              <span class="legend-item"><i class="swatch bid"></i>Bids</span>
+              <span class="legend-item"><i class="swatch ask"></i>Asks</span>
+            </div>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="depthCanvas"></canvas>
+            <div id="depthTooltip" class="depth-tooltip hidden"></div>
+          </div>
+        </section>
+
+        <section class="panel book-panel">
+          <div class="panel-header">
+            <h2>Order Book (L2)</h2>
+            <span class="panel-hint">Click any price to fill Order Entry</span>
+          </div>
+
+          <div class="book-head">
+            <span>Price</span>
+            <span class="num">Size</span>
+            <span class="num">Total</span>
+            <span class="num">Orders</span>
+          </div>
+
+          <div id="asksContainer" class="book-side asks-side"></div>
+
+          <div class="spread-bar">
+            <div class="spread-item">
+              <span class="muted">Spread</span>
+              <strong id="bookSpread" class="mono accent-text">—</strong>
+            </div>
+            <div class="spread-item">
+              <span class="muted">Mid</span>
+              <strong id="bookMid" class="mono">—</strong>
+            </div>
+            <div class="spread-item">
+              <span class="muted">Remaining Qty</span>
+              <strong id="bookRemQty" class="mono">0</strong>
+            </div>
+          </div>
+
+          <div id="bidsContainer" class="book-side bids-side"></div>
+        </section>
+      </div>
+
+      <!-- Right Column: Live Trade Tape -->
+      <div class="col col-right">
+        <section class="panel trades-panel">
+          <div class="panel-header">
+            <h2>Trade Tape</h2>
+            <div class="header-tools">
+              <input id="tradeSearch" class="mini-input" type="text" placeholder="Filter ID…">
+              <a href="/api/log" download="trades.log" class="btn btn-ghost btn-xs" title="Download trades.log">Export</a>
+            </div>
+          </div>
+          <div class="trade-head">
+            <span>Price</span>
+            <span class="num">Qty</span>
+            <span class="num">Buy ID</span>
+            <span class="num">Sell ID</span>
+          </div>
+          <div id="tradesList" class="trades-list"></div>
+        </section>
+      </div>
+    </main>
+
+    <!-- Bottom Panel: Active Orders Table -->
+    <section class="panel orders-panel">
+      <div class="panel-header">
+        <div class="header-left-group">
+          <h2>Active Orders</h2>
+          <div class="filter-tabs" role="tablist">
+            <button class="tab-btn active" data-filter="ALL">All</button>
+            <button class="tab-btn" data-filter="BUY">Bids</button>
+            <button class="tab-btn" data-filter="SELL">Asks</button>
+          </div>
+        </div>
+        <div class="header-tools">
+          <input id="orderSearch" class="mini-input" type="text" placeholder="Search Order ID…">
+        </div>
+      </div>
+
+      <div class="table-scroll">
+        <table class="orders-table">
+          <thead>
+            <tr>
+              <th>Order ID</th>
+              <th>Side</th>
+              <th class="num">Price</th>
+              <th class="num">Quantity</th>
+              <th class="num">Sequence</th>
+              <th class="actions-col">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="activeOrdersBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <!-- Modify Order Modal -->
+  <div id="modifyModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modifyTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="modifyTitle">Modify Order</h3>
+        <button type="button" id="closeModifyBtn" class="icon-btn" aria-label="Close">×</button>
+      </div>
+      <form id="modifyForm">
+        <input type="hidden" id="modifyOrderId">
+        <div id="modifyMeta" class="modal-meta"></div>
+        <div class="field-row">
+          <div class="field">
+            <label for="modifyPriceInput">New Price</label>
+            <input id="modifyPriceInput" type="number" min="1" step="1" required>
+          </div>
+          <div class="field">
+            <label for="modifyQtyInput">New Quantity</label>
+            <input id="modifyQtyInput" type="number" min="1" step="1" required>
+          </div>
+        </div>
+        <p class="modal-note">
+          Reducing quantity at the same price preserves FIFO time priority. Changing price or increasing quantity resets priority and re-matches immediately.
+        </p>
+        <div class="modal-actions">
+          <button type="button" id="cancelModifyBtn" class="btn btn-ghost">Cancel</button>
+          <button type="submit" class="btn btn-accent">Apply Changes</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Trade Log Modal -->
+  <div id="logModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="logTitle">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h3 id="logTitle">Persistent Trade Log (<span id="logFilePath">trades.log</span>)</h3>
+        <div class="header-tools">
+          <button type="button" id="refreshLogBtn" class="btn btn-ghost btn-xs">Refresh</button>
+          <a href="/api/log" download="trades.log" class="btn btn-accent btn-xs">Download</a>
+          <button type="button" id="closeLogBtn" class="icon-btn" aria-label="Close">×</button>
+        </div>
+      </div>
+      <pre id="logContent" class="log-pre">Loading…</pre>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
