@@ -3,7 +3,7 @@
 #include <iostream>
 
 Logger::Logger(const std::string& filename)
-    : filePath(filename), file(filename, std::ios::out | std::ios::trunc)
+    : filePath(filename), file(filename, std::ios::out | std::ios::app)
 {
     if (!file.is_open())
     {

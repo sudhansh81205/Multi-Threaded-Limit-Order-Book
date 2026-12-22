@@ -43,3 +43,14 @@ enable_testing()
 add_executable(order_book_tests tests/test_engine.cpp)
 target_link_libraries(order_book_tests PRIVATE lob_core)
 add_test(NAME LimitOrderBookTests COMMAND order_book_tests)
+set_tests_properties(LimitOrderBookTests PROPERTIES TIMEOUT 60)
+
+# Python is only needed for the HTTP integration tests, never for the server.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME HttpIntegrationTests
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_server.py
+            --server $<TARGET_FILE:order_book_server>
+            --web ${CMAKE_CURRENT_SOURCE_DIR}/web)
+    set_tests_properties(HttpIntegrationTests PROPERTIES TIMEOUT 90)
+endif()

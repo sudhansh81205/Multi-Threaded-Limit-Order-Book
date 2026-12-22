@@ -1,4 +1,7 @@
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -10,14 +13,21 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0
+#endif
 #endif
 
 #include "Server.h"
+#include "JsonObject.h"
 
 #include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
+#include <charconv>
+#include <limits>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -100,86 +110,6 @@ std::string toLower(std::string s)
     return s;
 }
 
-// Minimal JSON field extractors for flat request objects.
-bool extractJsonInt(const std::string& json, const std::string& key, int& outValue)
-{
-    const std::string token = "\"" + key + "\"";
-    std::size_t pos = json.find(token);
-    if (pos == std::string::npos)
-        return false;
-    pos = json.find(':', pos + token.size());
-    if (pos == std::string::npos)
-        return false;
-    ++pos;
-    while (pos < json.size() && std::isspace(static_cast<unsigned char>(json[pos])))
-        ++pos;
-
-    bool quoted = false;
-    if (pos < json.size() && json[pos] == '"')
-    {
-        quoted = true;
-        ++pos;
-    }
-
-    std::size_t end = pos;
-    if (end < json.size() && (json[end] == '-' || json[end] == '+'))
-        ++end;
-    std::size_t digitsStart = end;
-    while (end < json.size() && std::isdigit(static_cast<unsigned char>(json[end])))
-        ++end;
-    if (end == digitsStart)
-        return false;
-
-    if (quoted && (end >= json.size() || json[end] != '"'))
-        return false;
-
-    try
-    {
-        outValue = std::stoi(json.substr(pos, end - pos));
-        return true;
-    }
-    catch (...)
-    {
-        return false;
-    }
-}
-
-bool extractJsonString(const std::string& json, const std::string& key, std::string& outValue)
-{
-    const std::string token = "\"" + key + "\"";
-    std::size_t pos = json.find(token);
-    if (pos == std::string::npos)
-        return false;
-    pos = json.find(':', pos + token.size());
-    if (pos == std::string::npos)
-        return false;
-    ++pos;
-    while (pos < json.size() && std::isspace(static_cast<unsigned char>(json[pos])))
-        ++pos;
-    if (pos >= json.size() || json[pos] != '"')
-        return false;
-    ++pos;
-
-    std::string result;
-    while (pos < json.size() && json[pos] != '"')
-    {
-        if (json[pos] == '\\' && pos + 1 < json.size())
-        {
-            ++pos;
-            result += json[pos];
-        }
-        else
-        {
-            result += json[pos];
-        }
-        ++pos;
-    }
-    if (pos >= json.size())
-        return false;
-    outValue = result;
-    return true;
-}
-
 std::string getMimeType(const std::string& path)
 {
     const auto dot = path.find_last_of('.');
@@ -215,6 +145,10 @@ std::string statusText(int code)
         return "No Content";
     case 400:
         return "Bad Request";
+    case 413:
+        return "Payload Too Large";
+    case 503:
+        return "Service Unavailable";
     case 404:
         return "Not Found";
     case 405:
@@ -235,7 +169,7 @@ void sendAll(NativeSocket sock, const std::string& data)
         int chunk = static_cast<int>(std::min<std::size_t>(data.size() - totalSent, 65536));
         int sent = send(sock, data.data() + totalSent, chunk, 0);
 #else
-        ssize_t sent = send(sock, data.data() + totalSent, data.size() - totalSent, 0);
+        ssize_t sent = send(sock, data.data() + totalSent, data.size() - totalSent, MSG_NOSIGNAL);
 #endif
         if (sent <= 0)
             break;
@@ -251,9 +185,6 @@ std::string makeHttpResponse(int statusCode,
     oss << "HTTP/1.1 " << statusCode << ' ' << statusText(statusCode) << "\r\n"
         << "Content-Type: " << contentType << "\r\n"
         << "Content-Length: " << body.size() << "\r\n"
-        << "Access-Control-Allow-Origin: *\r\n"
-        << "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
-        << "Access-Control-Allow-Headers: Content-Type\r\n"
         << "Cache-Control: no-cache\r\n"
         << "Connection: close\r\n\r\n"
         << body;
@@ -334,7 +265,7 @@ std::string HttpServer::buildStateJson() const
         oss << "null";
     oss << ",\"midPrice\":";
     if (hasSpread)
-        oss << ((snap.bestBid + snap.bestAsk) / 2.0);
+        oss << (snap.bestBid / 2.0 + snap.bestAsk / 2.0);
     else
         oss << "null";
 
@@ -392,7 +323,15 @@ std::string HttpServer::handleApiRequest(const std::string& method,
                                          int& statusCode,
                                          std::string& contentType)
 {
+    // Serialize complete API operations, including check/submit, reset and demo seeding.
+    std::lock_guard<std::mutex> lock(apiMutex);
     contentType = "application/json; charset=utf-8";
+    JsonObject payload;
+    if (method == "POST" && !payload.parse(body))
+    {
+        statusCode = 400;
+        return R"({"ok":false,"error":"Expected a flat JSON object with strings and 32-bit integers"})";
+    }
 
     if (method == "OPTIONS")
     {
@@ -420,10 +359,14 @@ std::string HttpServer::handleApiRequest(const std::string& method,
         int quantity = 0;
         std::string sideStr;
 
-        extractJsonInt(body, "id", id);
-        if (!extractJsonString(body, "side", sideStr) ||
-            !extractJsonInt(body, "price", price) ||
-            !extractJsonInt(body, "quantity", quantity))
+        if (payload.contains("id") && (!payload.getInt("id", id) || id < 0))
+        {
+            statusCode = 400;
+            return R"({"ok":false,"error":"Order ID must be a non-negative integer; 0 selects an automatic ID"})";
+        }
+        if (!payload.getString("side", sideStr) ||
+            !payload.getInt("price", price) ||
+            !payload.getInt("quantity", quantity))
         {
             statusCode = 400;
             return "{\"ok\":false,\"error\":\"Required fields: side (BUY|SELL), price, quantity\"}";
@@ -447,8 +390,13 @@ std::string HttpServer::handleApiRequest(const std::string& method,
             return "{\"ok\":false,\"error\":\"Price and quantity must be positive integers\"}";
         }
 
-        if (id <= 0)
+        if (id == 0)
             id = engine.getNextSuggestedOrderId();
+        if (id == std::numeric_limits<int>::max())
+        {
+            statusCode = 400;
+            return R"({"ok":false,"error":"Order ID range exhausted; reset the book"})";
+        }
 
         engine.waitUntilIdle();
         if (engine.hasOrder(id))
@@ -471,7 +419,7 @@ std::string HttpServer::handleApiRequest(const std::string& method,
     if (path == "/api/orders/cancel" && method == "POST")
     {
         int id = 0;
-        if (!extractJsonInt(body, "id", id) || id < 0)
+        if (!payload.getInt("id", id) || id < 0)
         {
             statusCode = 400;
             return "{\"ok\":false,\"error\":\"Required field: id\"}";
@@ -490,9 +438,9 @@ std::string HttpServer::handleApiRequest(const std::string& method,
         int id = 0;
         int price = 0;
         int quantity = 0;
-        if (!extractJsonInt(body, "id", id) ||
-            !extractJsonInt(body, "price", price) ||
-            !extractJsonInt(body, "quantity", quantity))
+        if (!payload.getInt("id", id) ||
+            !payload.getInt("price", price) ||
+            !payload.getInt("quantity", quantity))
         {
             statusCode = 400;
             return "{\"ok\":false,\"error\":\"Required fields: id, price, quantity\"}";
@@ -516,18 +464,32 @@ std::string HttpServer::handleApiRequest(const std::string& method,
         int producers = 4;
         int ordersPerProducer = 25;
         int basePrice = 100;
-        extractJsonInt(body, "producers", producers);
-        extractJsonInt(body, "ordersPerProducer", ordersPerProducer);
-        extractJsonInt(body, "basePrice", basePrice);
+        if ((payload.contains("producers") && !payload.getInt("producers", producers)) ||
+            (payload.contains("ordersPerProducer") && !payload.getInt("ordersPerProducer", ordersPerProducer)) ||
+            (payload.contains("basePrice") && !payload.getInt("basePrice", basePrice)))
+        {
+            statusCode = 400;
+            return R"({"ok":false,"error":"Simulation fields must be integers"})";
+        }
 
         producers = std::max(1, std::min(16, producers));
         ordersPerProducer = std::max(1, std::min(500, ordersPerProducer));
         basePrice = std::max(10, std::min(100000, basePrice));
 
         const int startId = engine.getNextSuggestedOrderId();
+        if (startId > std::numeric_limits<int>::max() - producers * ordersPerProducer)
+        {
+            statusCode = 400;
+            return R"({"ok":false,"error":"Insufficient order IDs for this simulation; reset the book"})";
+        }
         const auto t0 = std::chrono::steady_clock::now();
 
         std::vector<std::thread> threads;
+        struct JoinThreads
+        {
+            std::vector<std::thread>& threads;
+            ~JoinThreads() { for (auto& thread : threads) if (thread.joinable()) thread.join(); }
+        } joinThreads{threads};
         threads.reserve(static_cast<std::size_t>(producers));
         for (int p = 0; p < producers; ++p)
         {
@@ -609,7 +571,19 @@ std::string HttpServer::handleStaticRequest(const std::string& path,
     if (relPath.empty() || relPath[0] != '/')
         relPath = "/" + relPath;
 
-    const std::string fullPath = webDir + relPath;
+    // Resolve symlinks too: a link inside web/ must not expose files outside it.
+    std::error_code ec;
+    const auto root = std::filesystem::canonical(webDir, ec);
+    if (ec) { statusCode = 404; return "Not Found"; }
+    const auto target = std::filesystem::canonical(root / relPath.substr(1), ec);
+    const auto relative = target.lexically_relative(root);
+    if (ec || relative.empty() || *relative.begin() == ".." ||
+        !std::filesystem::is_regular_file(target, ec))
+    {
+        statusCode = 404;
+        return "Not Found";
+    }
+    const std::string fullPath = target.string();
     std::ifstream file(fullPath, std::ios::binary);
     if (!file.is_open())
     {
@@ -627,109 +601,103 @@ std::string HttpServer::handleStaticRequest(const std::string& path,
 
 void HttpServer::handleClient(std::intptr_t clientSocketHandle)
 {
-    NativeSocket clientSock = static_cast<NativeSocket>(clientSocketHandle);
-
+    const NativeSocket clientSock = static_cast<NativeSocket>(clientSocketHandle);
 #ifdef _WIN32
     DWORD timeoutMs = 5000;
     setsockopt(clientSock, SOL_SOCKET, SO_RCVTIMEO,
                reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
+    setsockopt(clientSock, SOL_SOCKET, SO_SNDTIMEO,
+               reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
 #else
-    struct timeval tv;
-    tv.tv_sec = 5;
-    tv.tv_usec = 0;
+    struct timeval tv{5, 0};
     setsockopt(clientSock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(clientSock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#ifdef SO_NOSIGPIPE
+    int noSigPipe = 1;
+    setsockopt(clientSock, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, sizeof(noSigPipe));
 #endif
-
+#endif
+    // The caller owns/always closes the socket, including exception paths.
+    const auto fail = [&](int status) {
+        sendAll(clientSock, makeHttpResponse(status, "application/json",
+            R"({"ok":false,"error":"Invalid or incomplete HTTP request"})"));
+    };
+    constexpr std::size_t maxHeader = 16 * 1024;
+    constexpr std::size_t maxBody = 64 * 1024;
     std::string request;
-    request.reserve(4096);
     char buffer[4096];
     std::size_t headerEnd = std::string::npos;
     std::size_t contentLength = 0;
-
+    std::map<std::string, std::string> headers;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (true)
     {
-#ifdef _WIN32
-        int bytesRead = recv(clientSock, buffer, sizeof(buffer), 0);
-#else
-        ssize_t bytesRead = recv(clientSock, buffer, sizeof(buffer), 0);
-#endif
-        if (bytesRead <= 0)
-            break;
-
+        const auto bytesRead = recv(clientSock, buffer, sizeof(buffer), 0);
+        if (bytesRead <= 0 || std::chrono::steady_clock::now() > deadline)
+        { fail(400); return; }
         request.append(buffer, static_cast<std::size_t>(bytesRead));
-        if (request.size() > 1024 * 1024)
-            break;
-
         if (headerEnd == std::string::npos)
         {
             headerEnd = request.find("\r\n\r\n");
+            if ((headerEnd == std::string::npos && request.size() > maxHeader) ||
+                (headerEnd != std::string::npos && headerEnd > maxHeader))
+            { fail(413); return; }
             if (headerEnd != std::string::npos)
             {
-                const std::string lowerHeaders = toLower(request.substr(0, headerEnd));
-                const std::string clKey = "content-length:";
-                const std::size_t clPos = lowerHeaders.find(clKey);
-                if (clPos != std::string::npos)
+                std::size_t pos = request.find("\r\n") + 2;
+                while (pos < headerEnd)
                 {
-                    const std::size_t lineEnd = lowerHeaders.find("\r\n", clPos);
-                    const std::string val = trim(lowerHeaders.substr(
-                        clPos + clKey.size(),
-                        lineEnd == std::string::npos ? std::string::npos : lineEnd - (clPos + clKey.size())));
-                    try
-                    {
-                        contentLength = static_cast<std::size_t>(std::stoul(val));
-                    }
-                    catch (...)
-                    {
-                        contentLength = 0;
-                    }
+                    const auto end = request.find("\r\n", pos);
+                    const auto colon = request.find(':', pos);
+                    if (colon == std::string::npos || colon >= end)
+                    { fail(400); return; }
+                    const auto name = toLower(trim(request.substr(pos, colon - pos)));
+                    const auto value = trim(request.substr(colon + 1, end - colon - 1));
+                    if (name.empty() || !headers.emplace(name, value).second)
+                    { fail(400); return; }
+                    pos = end + 2;
+                }
+                if (headers.count("transfer-encoding")) { fail(400); return; }
+                const auto cl = headers.find("content-length");
+                if (cl != headers.end())
+                {
+                    const auto& value = cl->second;
+                    const auto parsed = std::from_chars(value.data(), value.data() + value.size(), contentLength);
+                    if (value.empty() || parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size())
+                    { fail(400); return; }
+                    if (contentLength > maxBody) { fail(413); return; }
                 }
             }
         }
-
         if (headerEnd != std::string::npos && request.size() >= headerEnd + 4 + contentLength)
             break;
     }
-
-    if (headerEnd == std::string::npos)
+    std::istringstream iss(request.substr(0, request.find("\r\n")));
+    std::string method, target, version, extra;
+    if (!(iss >> method >> target >> version) || (iss >> extra) ||
+        (version != "HTTP/1.1" && version != "HTTP/1.0") || target.empty() || target[0] != '/')
+    { fail(400); return; }
+    std::string path = target.substr(0, target.find('?'));
+    if (method == "POST")
     {
-        closeNativeSocket(clientSock);
-        return;
+        const auto ct = headers.find("content-type");
+        if (ct == headers.end() || toLower(trim(ct->second.substr(0, ct->second.find(';')))) != "application/json")
+        { fail(400); return; }
     }
-
-    const std::size_t firstLineEnd = request.find("\r\n");
-    const std::string requestLine = request.substr(0, firstLineEnd);
-    std::istringstream iss(requestLine);
-    std::string method;
-    std::string target;
-    iss >> method >> target;
-
-    std::string path = target;
-    const auto qPos = path.find('?');
-    if (qPos != std::string::npos)
-        path = path.substr(0, qPos);
-
     const std::string body = request.substr(headerEnd + 4, contentLength);
-
     int statusCode = 200;
     std::string contentType = "text/plain; charset=utf-8";
     std::string responseBody;
-
     if (path.rfind("/api/", 0) == 0)
-    {
         responseBody = handleApiRequest(method, path, body, statusCode, contentType);
-    }
     else if (method == "GET")
-    {
         responseBody = handleStaticRequest(path, statusCode, contentType);
-    }
     else
     {
         statusCode = 405;
         responseBody = "Method Not Allowed";
     }
-
     sendAll(clientSock, makeHttpResponse(statusCode, contentType, responseBody));
-    closeNativeSocket(clientSock);
 }
 
 bool HttpServer::start()
@@ -767,46 +735,80 @@ bool HttpServer::start()
         return false;
     }
 
-    listenSocketHandle = static_cast<std::intptr_t>(listenSock);
     running.store(true);
-
-    std::cout << "Limit Order Book Web Server listening on http://127.0.0.1:" << port << '\n'
-              << "Serving static frontend from: " << webDir << '\n'
-              << "Logging trades to: " << engine.getLogFilePath() << std::endl;
-
-    while (running.load())
+    stopRequested = 0;
+    std::vector<std::thread> workers;
+    bool ok = true;
+    try
     {
-        sockaddr_in clientAddr{};
-#ifdef _WIN32
-        int clientLen = sizeof(clientAddr);
-#else
-        socklen_t clientLen = sizeof(clientAddr);
-#endif
-        NativeSocket clientSock = accept(listenSock, reinterpret_cast<sockaddr*>(&clientAddr), &clientLen);
-        if (clientSock == kInvalidSocket)
+        for (int i = 0; i < 8; ++i)
         {
-            if (!running.load())
-                break;
-            continue;
+            workers.emplace_back([this] {
+                while (true)
+                {
+                    std::intptr_t handle;
+                    {
+                        std::unique_lock<std::mutex> lock(clientsMutex);
+                        clientsCv.wait(lock, [this] { return !running.load() || !clients.empty(); });
+                        if (clients.empty()) return;
+                        handle = clients.front();
+                        clients.pop_front();
+                    }
+                    try { handleClient(handle); }
+                    catch (const std::exception& e) { std::cerr << "Request failed: " << e.what() << '\n'; }
+                    catch (...) { std::cerr << "Request failed.\n"; }
+                    closeNativeSocket(static_cast<NativeSocket>(handle));
+                }
+            });
         }
-
-        std::thread([this, sock = static_cast<std::intptr_t>(clientSock)]() {
-            handleClient(sock);
-        }).detach();
+        std::cout << "Limit Order Book Web Server listening on http://127.0.0.1:" << port << '\n'
+                  << "Serving static frontend from: " << webDir << '\n'
+                  << "Logging trades to: " << engine.getLogFilePath() << std::endl;
+        while (running.load() && !stopRequested)
+        {
+            fd_set readSet;
+            FD_ZERO(&readSet);
+            FD_SET(listenSock, &readSet);
+            struct timeval timeout{0, 200000};
+            const int ready = select(static_cast<int>(listenSock + 1), &readSet, nullptr, nullptr, &timeout);
+            if (ready <= 0) continue;
+            NativeSocket clientSock = accept(listenSock, nullptr, nullptr);
+            if (clientSock == kInvalidSocket) continue;
+            {
+                std::lock_guard<std::mutex> lock(clientsMutex);
+                if (clients.size() >= 32)
+                {
+                    // Bound both queued sockets and worker threads under load.
+                    closeNativeSocket(clientSock);
+                    continue;
+                }
+                clients.push_back(static_cast<std::intptr_t>(clientSock));
+            }
+            clientsCv.notify_one();
+        }
     }
-
-    return true;
+    catch (const std::exception& e)
+    {
+        std::cerr << "Server failed: " << e.what() << '\n';
+        ok = false;
+    }
+    // Close queued sockets and join active workers before engine/server destruction.
+    stop();
+    {
+        std::lock_guard<std::mutex> lock(clientsMutex);
+        for (const auto handle : clients) closeNativeSocket(static_cast<NativeSocket>(handle));
+        clients.clear();
+    }
+    for (auto& worker : workers) worker.join();
+    closeNativeSocket(listenSock);
+    return ok;
 }
 
 void HttpServer::stop()
 {
-    bool expected = true;
-    if (running.compare_exchange_strong(expected, false))
     {
-        if (listenSocketHandle != -1)
-        {
-            closeNativeSocket(static_cast<NativeSocket>(listenSocketHandle));
-            listenSocketHandle = -1;
-        }
+        std::lock_guard<std::mutex> lock(clientsMutex);
+        running.store(false);
     }
+    clientsCv.notify_all();
 }

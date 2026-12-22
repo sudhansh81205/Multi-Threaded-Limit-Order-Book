@@ -67,3 +67,7 @@ vcpkg_installed/
 # test output & cache
 Testing/
 .cache/
+
+# Local server process metadata and runtime data
+.local/
+__pycache__/

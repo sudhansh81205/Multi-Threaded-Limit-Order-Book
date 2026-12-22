@@ -17,7 +17,7 @@
 struct PriceLevelSnapshot
 {
     int price = 0;
-    int totalQuantity = 0;
+    long long totalQuantity = 0;
     int orderCount = 0;
     std::vector<Order> orders;
 };

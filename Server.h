@@ -3,6 +3,10 @@
 
 #include <atomic>
 #include <cstdint>
+#include <csignal>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
 #include <string>
 
 #include "MatchingEngine.h"
@@ -14,7 +18,11 @@ private:
     int port;
     std::string webDir;
     std::atomic<bool> running{false};
-    std::intptr_t listenSocketHandle = -1;
+    volatile std::sig_atomic_t stopRequested = 0;
+    std::mutex apiMutex;
+    std::mutex clientsMutex;
+    std::condition_variable clientsCv;
+    std::deque<std::intptr_t> clients;
 
     void handleClient(std::intptr_t clientSocket);
     std::string buildStateJson() const;
@@ -38,6 +46,8 @@ public:
     // Blocks until stop() is called. Returns false if binding/listening fails.
     bool start();
     void stop();
+    // Signal handlers may only set this flag; the accept loop polls it.
+    void requestStop() noexcept { stopRequested = 1; }
 };
 
 #endif

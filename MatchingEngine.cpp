@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <string>
 
@@ -42,7 +43,9 @@ void MatchingEngine::trackOrderId(int orderId)
 
 bool MatchingEngine::submitOrder(const Order& order)
 {
-    if (order.id < 0 || order.price <= 0 || order.quantity <= 0)
+    if (order.id < 0 || order.id == std::numeric_limits<int>::max() ||
+        (order.side != Side::BUY && order.side != Side::SELL) ||
+        order.price <= 0 || order.quantity <= 0)
         return false;
 
     if (!running.load(std::memory_order_acquire))
@@ -93,7 +96,9 @@ void MatchingEngine::processOrder(const Order& order)
 {
     std::lock_guard<std::mutex> lock(bookMutex);
 
-    if (!orderBook.addOrder(order))
+    // Assign priority in consumer arrival order, never from caller construction time.
+    const Order accepted(order.id, order.side, order.price, order.quantity);
+    if (!orderBook.addOrder(accepted))
     {
         if (verbose)
         {

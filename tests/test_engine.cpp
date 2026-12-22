@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
@@ -23,6 +24,7 @@ namespace
 void testBasicMatching()
 {
     const std::string logPath = "test_basic.log";
+    std::remove(logPath.c_str());
     {
         MatchingEngine engine(logPath, false);
         CHECK(engine.submitOrder(Order(1, Side::BUY, 105, 100)), "submit order 1");
@@ -76,6 +78,7 @@ void testBasicMatching()
 void testPriceTimePriorityFIFO()
 {
     const std::string logPath = "test_fifo.log";
+    std::remove(logPath.c_str());
     {
         MatchingEngine engine(logPath, false);
         engine.submitOrder(Order(10, Side::BUY, 100, 40));
@@ -96,6 +99,7 @@ void testPriceTimePriorityFIFO()
 void testPartialFillsAndSweep()
 {
     const std::string logPath = "test_sweep.log";
+    std::remove(logPath.c_str());
     {
         MatchingEngine engine(logPath, false);
         engine.submitOrder(Order(1, Side::SELL, 100, 10));
@@ -119,6 +123,7 @@ void testPartialFillsAndSweep()
 void testCancelOrder()
 {
     const std::string logPath = "test_cancel.log";
+    std::remove(logPath.c_str());
     {
         MatchingEngine engine(logPath, false);
         engine.submitOrder(Order(1, Side::BUY, 100, 50));
@@ -140,6 +145,7 @@ void testCancelOrder()
 void testModifyOrder()
 {
     const std::string logPath = "test_modify.log";
+    std::remove(logPath.c_str());
     {
         MatchingEngine engine(logPath, false);
         engine.submitOrder(Order(1, Side::BUY, 100, 50));
@@ -176,6 +182,7 @@ void testModifyOrder()
 void testInvalidAndDuplicateOrders()
 {
     const std::string logPath = "test_invalid.log";
+    std::remove(logPath.c_str());
     {
         MatchingEngine engine(logPath, false);
         CHECK(!engine.submitOrder(Order(-1, Side::BUY, 100, 10)), "negative id rejected");
@@ -197,6 +204,7 @@ void testInvalidAndDuplicateOrders()
 void testMultiProducerConcurrencyAndConservation()
 {
     const std::string logPath = "test_concurrent.log";
+    std::remove(logPath.c_str());
     const int numProducers = 8;
     const int ordersPerProducer = 200;
     long long totalSubmittedQty = 0;
@@ -252,6 +260,7 @@ void testMultiProducerConcurrencyAndConservation()
 void testGracefulShutdownDrainsQueue()
 {
     const std::string logPath = "test_drain.log";
+    std::remove(logPath.c_str());
     {
         MatchingEngine engine(logPath, false);
         for (int i = 0; i < 50; ++i)
@@ -276,6 +285,66 @@ void testGracefulShutdownDrainsQueue()
     std::remove(logPath.c_str());
     std::cout << "[PASS] testGracefulShutdownDrainsQueue\n";
 }
+void testArrivalOrderAndLargeSnapshots()
+{
+    const std::string logPath = "test_arrival.log";
+    std::remove(logPath.c_str());
+    {
+        MatchingEngine engine(logPath, false);
+        // Construct taker first, submit it after the maker: execution is at 110.
+        const Order delayed(1, Side::BUY, 120, 1);
+        engine.submitOrder(Order(2, Side::SELL, 110, 1));
+        engine.waitUntilIdle();
+        engine.submitOrder(delayed);
+        engine.waitUntilIdle();
+        CHECK(engine.getTradeHistory().front().price == 110, "maker is determined by arrival");
+        const Order later(3, Side::BUY, 100, 10);
+        engine.submitOrder(Order(4, Side::BUY, 100, 10));
+        engine.submitOrder(later);
+        engine.submitOrder(Order(5, Side::SELL, 100, 10));
+        engine.waitUntilIdle();
+        CHECK(engine.getTradeHistory().back().buyOrderId == 4, "FIFO follows queue arrival");
+        CHECK(engine.modifyOrder(3, 100, 20), "quantity increase resets priority");
+        engine.submitOrder(Order(6, Side::BUY, 100, 5));
+        engine.waitUntilIdle();
+        CHECK(engine.modifyOrder(3, 100, 21), "second increase resets priority");
+        engine.submitOrder(Order(7, Side::SELL, 100, 5));
+        engine.waitUntilIdle();
+        CHECK(engine.getTradeHistory().back().buyOrderId == 6, "increased order loses FIFO priority");
+        const int max = std::numeric_limits<int>::max();
+        engine.submitOrder(Order(8, Side::BUY, 99, max));
+        engine.submitOrder(Order(9, Side::BUY, 99, max));
+        engine.waitUntilIdle();
+        CHECK(engine.getSnapshot().bids.back().totalQuantity == 2LL * max, "level sums use 64 bits");
+        CHECK(!engine.submitOrder(Order(max, Side::BUY, 99, 1)), "reserved ID avoids overflow");
+        CHECK(!engine.submitOrder(Order(10, static_cast<Side>(99), 99, 1)), "invalid side rejected");
+        engine.stop();
+        CHECK(!engine.submitOrder(Order(11, Side::BUY, 99, 1)), "submissions after stop rejected");
+    }
+    std::remove(logPath.c_str());
+    std::cout << "[PASS] testArrivalOrderAndLargeSnapshots\n";
+}
+
+void testPersistentLogging()
+{
+    const std::string logPath = "test_persistent.log";
+    std::remove(logPath.c_str());
+    for (int i = 0; i < 2; ++i)
+    {
+        MatchingEngine engine(logPath, false);
+        engine.submitOrder(Order(1, Side::BUY, 100, 1));
+        engine.submitOrder(Order(2, Side::SELL, 100, 1));
+        engine.waitUntilIdle();
+    }
+    std::ifstream in(logPath);
+    std::string line;
+    int count = 0;
+    while (std::getline(in, line)) ++count;
+    CHECK(count == 2, "restarting preserves earlier trades");
+    in.close();
+    std::remove(logPath.c_str());
+    std::cout << "[PASS] testPersistentLogging\n";
+}
 } // namespace
 
 int main()
@@ -288,7 +357,9 @@ int main()
     testInvalidAndDuplicateOrders();
     testMultiProducerConcurrencyAndConservation();
     testGracefulShutdownDrainsQueue();
+    testArrivalOrderAndLargeSnapshots();
+    testPersistentLogging();
 
-    std::cout << "\nALL 8 TEST SUITES PASSED!\n";
+    std::cout << "\nALL 10 TEST SUITES PASSED!\n";
     return 0;
 }
